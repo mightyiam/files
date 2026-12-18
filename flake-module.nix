@@ -195,7 +195,7 @@
                           panic $"files: ($env.filePath) not a regular file, but a ($type)"
                         }
 
-                        difft --exit-code --display inline $env.source $env.filePath
+                        difft --exit-code --display inline $env.filePath $env.source
                         touch $env.out
                       ''
                   );

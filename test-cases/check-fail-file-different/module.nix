@@ -9,7 +9,10 @@
           ''
             use std/assert
 
-            assert error { ^nix flake check --print-build-logs }
+            let result = (^nix flake check --print-build-logs | complete)
+
+            assert not equal $result.exit_code 0
+            assert str contains $result.stderr "consider running the files writer"
             touch $env.out
           '';
     };

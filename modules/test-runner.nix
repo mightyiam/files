@@ -6,8 +6,10 @@
 }:
 {
   perSystem =
-    { pkgs, ... }:
+    { config, pkgs, ... }:
     let
+      failingCheckName = "run-the-checks-app-instead";
+
       testCasesDir = self + "/test-cases";
 
       testCases =
@@ -62,8 +64,24 @@
     {
       treefmt.settings.global.excludes = [ "*.txt" ];
 
+      # Fails during evaluation, so that nothing is built first.
+      # Only `drvPath` throws, so that `nix flake show` still works.
+      checks.${failingCheckName} = pkgs.emptyFile // {
+        name = failingCheckName;
+        drvPath = throw ''
+          Sorry! As part of testing this project, the nix CLI is used.
+          Such tests cannot be flake checks because that would be recursive nix.
+          The experimental feature `recursive-nix` does exist and was used in the testing of this project for a while,
+          but it lacks a feature that is important for testing: it does not provide access to build logs.
+          So, instead of `nix flake check` please run `nix run .#checks`, which will execute the project's tests
+          and also build all of the flake checks except for the one that fails with this very message.
+        '';
+      };
+
       packages.checks = pkgs.writeShellApplication {
         name = "checks";
+        # Building this package builds the rest of the flake checks.
+        derivationArgs.flakeChecks = lib.attrValues (removeAttrs config.checks [ failingCheckName ]);
         runtimeEnv = {
           testCases = pkgs.writers.writeJSON "test-cases.json" testCases;
           testPath = lib.makeBinPath [

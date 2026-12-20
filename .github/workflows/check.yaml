@@ -11,8 +11,7 @@ jobs:
       - uses: nix-community/cache-nix-action@main
         with:
           primary-key: a-single-key
-      - run: nix flake --accept-flake-config check --print-build-logs --keep-going
-      - run: nix run --accept-flake-config .#checks
+      - run: nix run --accept-flake-config --print-build-logs --keep-going .#checks
 on:
   push:
     branches: [master]

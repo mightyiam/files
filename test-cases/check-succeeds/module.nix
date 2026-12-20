@@ -13,7 +13,6 @@
 
             assert equal (nix eval --json .#checks.${system} --apply builtins.attrNames | from json) ["files:a-file.txt"]
             nix flake check
-            touch $env.out
           '';
     };
 }

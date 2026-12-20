@@ -7,7 +7,6 @@
           # nu
           ''
             nix flake check
-            touch $env.out
           '';
     };
 }

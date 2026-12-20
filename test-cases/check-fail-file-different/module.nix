@@ -10,7 +10,6 @@
             use std/assert
 
             assert error { ^nix flake check --print-build-logs }
-            touch $env.out
           '';
     };
 }

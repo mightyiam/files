@@ -22,7 +22,6 @@
               ./result/bin/write-files-please
               git add --intent-to-add ${path}
               nix flake check
-              touch $env.out
             '';
       };
     };

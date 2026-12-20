@@ -21,7 +21,6 @@
             assert (not ("some-file.txt" | path exists))
             nix run .#write-files
             assert equal (open --raw some-file.txt) "Some contents"
-            touch $env.out
           '';
     };
 }

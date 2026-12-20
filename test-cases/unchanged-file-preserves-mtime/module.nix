@@ -25,8 +25,6 @@
               if $before != $after {
                 error make { msg: "mtime changed even though content was already up to date" }
               }
-
-              touch $env.out
             '';
       };
     };

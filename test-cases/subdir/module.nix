@@ -18,7 +18,6 @@
               nix run .#writer
               git add --intent-to-add .
               nix flake check
-              touch $env.out
             '';
       };
     };

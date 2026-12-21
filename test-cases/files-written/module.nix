@@ -20,7 +20,6 @@
               nix run .#write-files
               git add --intent-to-add .
               nix flake check
-              touch $env.out
             '';
       };
     };

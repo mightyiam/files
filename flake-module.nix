@@ -195,7 +195,12 @@
                           panic $"files: ($env.filePath) not a regular file, but a ($type)"
                         }
 
-                        difft --exit-code --display inline $env.filePath $env.source
+                        try {
+                          difft --exit-code --display inline $env.filePath $env.source
+                        } catch {
+                          print --stderr $"files: ($env.filePath) differs from its configured contents — consider running the files writer"
+                          exit 1
+                        }
                         touch $env.out
                       ''
                   );

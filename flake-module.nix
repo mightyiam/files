@@ -70,6 +70,7 @@
                         Is set automatically when `text` is provided.
                       '';
                     };
+                    executable = lib.mkEnableOption "executable permission bit on the written file";
                   };
                   config.source = lib.mkIf (submoduleArgs.config.text != null) (
                     pkgs.writeText name submoduleArgs.config.text
@@ -104,9 +105,9 @@
               default = lib.pipe cfg.file [
                 (lib.mapAttrsToList (
                   path:
-                  { source, ... }:
+                  { source, executable, ... }:
                   {
-                    inherit path source;
+                    inherit path source executable;
                   }
                 ))
                 (pkgs.writers.writeJSON "files.json")
@@ -139,7 +140,10 @@
       config = {
         files.writer.drv = pkgs.writeShellApplication {
           name = cfg.writer.exeFilename;
-          runtimeInputs = [ pkgs.gitMinimal ];
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.gitMinimal
+          ];
           runtimeEnv.files = cfg.writer.filesJson;
 
           text =
@@ -157,6 +161,13 @@
                     mkdir ($file.path | path dirname)
                     open --raw $file.source | save -f $file.path
                   }
+
+                  let is_exec = (do { test -x $file.path } | complete).exit_code == 0
+                  if $file.executable and not $is_exec {
+                    chmod +x $file.path
+                  } else if (not $file.executable) and $is_exec {
+                    chmod -x $file.path
+                  }
                 }
               '';
 
@@ -169,16 +180,20 @@
         checks = lib.mkIf cfg.checks.enable (
           lib.flip lib.mapAttrs' cfg.file (
             path:
-            { source, ... }:
+            { source, executable, ... }:
             {
               name = "files:${path}";
               value =
                 pkgs.runCommandLocal "flake-file-check"
                   {
-                    nativeBuildInputs = [ pkgs.difftastic ];
+                    nativeBuildInputs = [
+                      pkgs.coreutils
+                      pkgs.difftastic
+                    ];
                     env = {
                       filePath = "${cfg.gitToplevel + "/${path}"}";
                       inherit source;
+                      executable = lib.boolToString executable;
                     };
                   }
                   (
@@ -199,6 +214,13 @@
                           difft --exit-code --display inline $env.filePath $env.source
                         } catch {
                           print --stderr $"files: ($env.filePath) differs from its configured contents — consider running the files writer"
+                          exit 1
+                        }
+
+                        let expect_exec = $env.executable == "true"
+                        let is_exec = (do { test -x $env.filePath } | complete).exit_code == 0
+                        if $expect_exec != $is_exec {
+                          print --stderr $"files: ($env.filePath) executable bit mismatch \(expected ($expect_exec), got ($is_exec)\) — consider running the files writer"
                           exit 1
                         }
                         touch $env.out

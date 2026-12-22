@@ -13,8 +13,11 @@
     {
       options = {
         files = {
-          checks.enable = lib.mkEnableOption "flake checks for configured files" // {
-            default = true;
+          checks = {
+            enable = lib.mkEnableOption "flake checks for configured files" // {
+              default = true;
+            };
+            combined = lib.mkEnableOption "a single combined checks.files derivation instead of one check per file";
           };
 
           gitToplevel = lib.mkOption {
@@ -167,45 +170,90 @@
         };
 
         checks = lib.mkIf cfg.checks.enable (
-          lib.flip lib.mapAttrs' cfg.file (
-            path:
-            { source, ... }:
+          if cfg.checks.combined then
             {
-              name = "files:${path}";
-              value =
-                pkgs.runCommandLocal "flake-file-check"
+              files =
+                pkgs.runCommandLocal "flake-files-check"
                   {
                     nativeBuildInputs = [ pkgs.difftastic ];
                     env = {
-                      filePath = "${cfg.gitToplevel + "/${path}"}";
-                      inherit source;
+                      gitToplevel = "${cfg.gitToplevel}";
+                      files = cfg.writer.filesJson;
                     };
                   }
                   (
-                    pkgs.writers.writeNu "flake-file-check"
+                    pkgs.writers.writeNu "flake-files-check"
                       # nu
                       ''
-                        if not ($env.filePath | path exists) {
-                          panic $"files: ($env.filePath) not found — consider running the files writer"
+                        let failed = open $env.files | where {|file|
+                          let filePath = $env.gitToplevel | path join $file.path
+                          if not ($filePath | path exists) {
+                            print --stderr $"files: ($filePath) not found — consider running the files writer"
+                            return true
+                          }
+
+                          let type = $filePath | path type
+                          if ($type != 'file') {
+                            print --stderr $"files: ($filePath) not a regular file, but a ($type)"
+                            return true
+                          }
+
+                          try {
+                            difft --exit-code --display inline $filePath $file.source
+                            false
+                          } catch {
+                            print --stderr $"files: ($filePath) differs from its configured contents — consider running the files writer"
+                            true
+                          }
                         }
 
-                        let type = $env.filePath | path type
-
-                        if ($type != 'file') {
-                          panic $"files: ($env.filePath) not a regular file, but a ($type)"
-                        }
-
-                        try {
-                          difft --exit-code --display inline $env.filePath $env.source
-                        } catch {
-                          print --stderr $"files: ($env.filePath) differs from its configured contents — consider running the files writer"
+                        if ($failed | is-not-empty) {
                           exit 1
                         }
                         touch $env.out
                       ''
                   );
             }
-          )
+          else
+            lib.flip lib.mapAttrs' cfg.file (
+              path:
+              { source, ... }:
+              {
+                name = "files:${path}";
+                value =
+                  pkgs.runCommandLocal "flake-file-check"
+                    {
+                      nativeBuildInputs = [ pkgs.difftastic ];
+                      env = {
+                        filePath = "${cfg.gitToplevel + "/${path}"}";
+                        inherit source;
+                      };
+                    }
+                    (
+                      pkgs.writers.writeNu "flake-file-check"
+                        # nu
+                        ''
+                          if not ($env.filePath | path exists) {
+                            panic $"files: ($env.filePath) not found — consider running the files writer"
+                          }
+
+                          let type = $env.filePath | path type
+
+                          if ($type != 'file') {
+                            panic $"files: ($env.filePath) not a regular file, but a ($type)"
+                          }
+
+                          try {
+                            difft --exit-code --display inline $env.filePath $env.source
+                          } catch {
+                            print --stderr $"files: ($env.filePath) differs from its configured contents — consider running the files writer"
+                            exit 1
+                          }
+                          touch $env.out
+                        ''
+                    );
+              }
+            )
         );
 
         apps = lib.mkIf cfg.writer.app {

@@ -196,90 +196,90 @@
                   }
                 '';
 
-          derivationArgs = {
-            allowSubstitutes = false;
-            preferLocalBuild = true;
+            derivationArgs = {
+              allowSubstitutes = false;
+              preferLocalBuild = true;
+            };
           };
-        };
 
-        checks = lib.mkIf cfg.checks.enable (
-          (lib.flip lib.mapAttrs' cfg.file (
-            path:
-            { source, ... }:
-            {
-              name = "files:${path}";
-              value =
-                pkgs.runCommandLocal "flake-file-check"
+          checks = lib.mkIf cfg.checks.enable (
+            (lib.flip lib.mapAttrs' cfg.file (
+              path:
+              { source, ... }:
+              {
+                name = "files:${path}";
+                value =
+                  pkgs.runCommandLocal "flake-file-check"
+                    {
+                      nativeBuildInputs = [ pkgs.difftastic ];
+                      env = {
+                        filePath = "${cfg.gitToplevel + "/${path}"}";
+                        inherit source;
+                      };
+                    }
+                    (
+                      pkgs.writers.writeNu "flake-file-check"
+                        # nu
+                        ''
+                          if not ($env.filePath | path exists) {
+                            panic $"files: ($env.filePath) not found — consider running the files writer"
+                          }
+
+                          let type = $env.filePath | path type
+
+                          if ($type != 'file') {
+                            panic $"files: ($env.filePath) not a regular file, but a ($type)"
+                          }
+
+                          try {
+                            difft --exit-code --display inline $env.filePath $env.source
+                          } catch {
+                            print --stderr $"files: ($env.filePath) differs from its configured contents — consider running the files writer"
+                            exit 1
+                          }
+                          touch $env.out
+                        ''
+                    );
+              }
+            ))
+            // lib.optionalAttrs cfg.manifest.enable {
+              "files:stale" =
+                pkgs.runCommandLocal "flake-files-stale-check"
                   {
-                    nativeBuildInputs = [ pkgs.difftastic ];
                     env = {
-                      filePath = "${cfg.gitToplevel + "/${path}"}";
-                      inherit source;
+                      gitToplevel = "${cfg.gitToplevel}";
+                      manifestPath = cfg.manifest.path;
+                      files = cfg.writer.filesJson;
                     };
                   }
                   (
-                    pkgs.writers.writeNu "flake-file-check"
+                    pkgs.writers.writeNu "flake-files-stale-check"
                       # nu
                       ''
-                        if not ($env.filePath | path exists) {
-                          panic $"files: ($env.filePath) not found — consider running the files writer"
-                        }
-
-                        let type = $env.filePath | path type
-
-                        if ($type != 'file') {
-                          panic $"files: ($env.filePath) not a regular file, but a ($type)"
-                        }
-
-                        try {
-                          difft --exit-code --display inline $env.filePath $env.source
-                        } catch {
-                          print --stderr $"files: ($env.filePath) differs from its configured contents — consider running the files writer"
-                          exit 1
+                        let manifest = $env.gitToplevel | path join $env.manifestPath
+                        if ($manifest | path exists) {
+                          let current = open $env.files | get path
+                          let old = open --raw $manifest | lines | where { is-not-empty }
+                          let stale = $old | where {|p| ($p not-in $current) and (($env.gitToplevel | path join $p) | path exists) }
+                          if ($stale | is-not-empty) {
+                            print --stderr $"files: stale managed file\(s\) exist: ($stale | str join ', ') — consider running the files writer"
+                            exit 1
+                          }
                         }
                         touch $env.out
                       ''
                   );
             }
-          ))
-          // lib.optionalAttrs cfg.manifest.enable {
-            "files:stale" =
-              pkgs.runCommandLocal "flake-files-stale-check"
-                {
-                  env = {
-                    gitToplevel = "${cfg.gitToplevel}";
-                    manifestPath = cfg.manifest.path;
-                    files = cfg.writer.filesJson;
-                  };
-                }
-                (
-                  pkgs.writers.writeNu "flake-files-stale-check"
-                    # nu
-                    ''
-                      let manifest = $env.gitToplevel | path join $env.manifestPath
-                      if ($manifest | path exists) {
-                        let current = open $env.files | get path
-                        let old = open --raw $manifest | lines | where { is-not-empty }
-                        let stale = $old | where {|p| ($p not-in $current) and (($env.gitToplevel | path join $p) | path exists) }
-                        if ($stale | is-not-empty) {
-                          print --stderr $"files: stale managed file\(s\) exist: ($stale | str join ', ') — consider running the files writer"
-                          exit 1
-                        }
-                      }
-                      touch $env.out
-                    ''
-                );
-          }
-        );
+          );
 
-        apps = lib.mkIf cfg.writer.app {
-          ${cfg.writer.exeFilename} = {
-            type = "app";
-            program = lib.getExe cfg.writer.drv;
-            meta.description = "Write all configured files to their paths";
+          apps = lib.mkIf cfg.writer.app {
+            ${cfg.writer.exeFilename} = {
+              type = "app";
+              program = lib.getExe cfg.writer.drv;
+              meta.description = "Write all configured files to their paths";
+            };
           };
         };
-      };
     }
   );
 }

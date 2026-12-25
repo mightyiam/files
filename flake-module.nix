@@ -59,7 +59,17 @@
             enable = lib.mkEnableOption "flake checks for configured files" // {
               default = true;
             };
-            combined = lib.mkEnableOption "a single combined checks.files derivation instead of one check per file";
+            mode = lib.mkOption {
+              type = lib.types.enum [
+                "per-file"
+                "combined"
+              ];
+              default = "per-file";
+              description = ''
+                Whether to expose one flake check per file (`"per-file"`)
+                or a single combined `checks.files` derivation (`"combined"`).
+              '';
+            };
           };
 
           gitToplevel = lib.mkOption {
@@ -212,7 +222,7 @@
         };
 
         checks = lib.mkIf cfg.checks.enable (
-          if cfg.checks.combined then
+          if cfg.checks.mode == "combined" then
             {
               files = mkCheck "flake-files-check" cfg.writer.filesJson;
             }

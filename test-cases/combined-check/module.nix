@@ -3,7 +3,7 @@
     psArgs@{ pkgs, ... }:
     {
       files = {
-        checks.combined = true;
+        checks.mode = "combined";
         file = {
           "a.txt".text = "a\n";
           "b.txt".text = "b\n";

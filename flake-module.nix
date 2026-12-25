@@ -59,7 +59,7 @@
             enable = lib.mkEnableOption "flake checks for configured files" // {
               default = true;
             };
-            mode = lib.mkOption {
+            granularity = lib.mkOption {
               type = lib.types.enum [
                 "per-file"
                 "combined"
@@ -222,7 +222,7 @@
         };
 
         checks = lib.mkIf cfg.checks.enable (
-          if cfg.checks.mode == "combined" then
+          if cfg.checks.granularity == "combined" then
             {
               files = mkCheck "flake-files-check" cfg.writer.filesJson;
             }

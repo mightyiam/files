@@ -76,7 +76,7 @@
                       example = "0755";
                       description = ''
                         Optional octal permission mode to apply when writing the file (e.g. `"0755"`, `"0600"`).
-                        When `null`, permissions are left unchanged.
+                        When `null`, no explicit mode is applied (new files use the default creation mode, existing files keep their current mode).
                         During flake checks, only the owner executable bit is verified because Git only tracks `100644` vs `100755`.
                       '';
                     };
@@ -159,6 +159,18 @@
             pkgs.writers.writeNu cfg.writer.exeFilename
               # nu
               ''
+                def mode-to-int [sym: string] {
+                  let c = $sym | split chars
+                  let pairs = [
+                    [0 0o400 "r"] [1 0o200 "w"] [2 0o100 "x"] [2 0o100 "s"] [2 0o4000 "s"] [2 0o4000 "S"]
+                    [3 0o040 "r"] [4 0o020 "w"] [5 0o010 "x"] [5 0o010 "s"] [5 0o2000 "s"] [5 0o2000 "S"]
+                    [6 0o004 "r"] [7 0o002 "w"] [8 0o001 "x"] [8 0o001 "t"] [8 0o1000 "t"] [8 0o1000 "T"]
+                  ]
+                  $pairs | reduce --fold 0 {|p, acc|
+                    if ($c | get $p.0) == $p.2 { $acc bit-or $p.1 } else { $acc }
+                  }
+                }
+
                 cd (git rev-parse --show-toplevel)
 
                 for file in (open $env.files) {
@@ -172,9 +184,8 @@
                   }
 
                   if $file.mode != null {
-                    let current_mode = (stat -c '%a' $file.path | str trim)
-                    let stripped = ($file.mode | str replace --regex '^0+' "")
-                    let desired_mode = if $stripped == "" { "0" } else { $stripped }
+                    let current_mode = mode-to-int (ls -l $file.path | get 0.mode)
+                    let desired_mode = $file.mode | into int --radix 8
                     if $current_mode != $desired_mode {
                       chmod $file.mode $file.path
                     }
@@ -197,10 +208,7 @@
               value =
                 pkgs.runCommandLocal "flake-file-check"
                   {
-                    nativeBuildInputs = [
-                      pkgs.coreutils
-                      pkgs.difftastic
-                    ];
+                    nativeBuildInputs = [ pkgs.difftastic ];
                     env = {
                       filePath = "${cfg.gitToplevel + "/${path}"}";
                       inherit source;
@@ -229,10 +237,8 @@
                         }
 
                         if $env.mode != "" {
-                          let padded = ($env.mode | fill --alignment right --character '0' --width 4)
-                          let owner_digit = ($padded | str substring 1..1 | into int)
-                          let expect_exec = ($owner_digit mod 2) == 1
-                          let is_exec = (do { test -x $env.filePath } | complete).exit_code == 0
+                          let expect_exec = (($env.mode | into int --radix 8) bit-and 0o100) != 0
+                          let is_exec = ((ls -l $env.filePath | get 0.mode | split chars | get 2) in ["x" "s"])
                           if $expect_exec != $is_exec {
                             print --stderr $"files: ($env.filePath) executable bit mismatch for mode ($env.mode) \(expected ($expect_exec), got ($is_exec)\) — consider running the files writer"
                             exit 1

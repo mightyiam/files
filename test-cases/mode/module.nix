@@ -27,8 +27,8 @@
 
               nix run .#writer
               git add --intent-to-add .
-              assert equal (stat -c '%a' script.sh | str trim) "755"
-              assert equal (stat -c '%a' secret.txt | str trim) "600"
+              assert equal (ls -l script.sh | get 0.mode) "rwxr-xr-x"
+              assert equal (ls -l secret.txt | get 0.mode) "rw-------"
               nix flake check
 
               chmod 0644 script.sh

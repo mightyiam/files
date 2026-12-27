@@ -9,6 +9,21 @@
     psArgs@{ pkgs, ... }:
     let
       cfg = psArgs.config.files;
+      hasManifest = cfg.manifest.path != null;
+      manifestCollision = hasManifest && lib.hasAttr cfg.manifest.path cfg.file;
+      manifestSource = pkgs.writers.writeJSON "files-manifest.json" {
+        version = 1;
+        files = lib.sort lib.lessThan (lib.attrNames cfg.file);
+      };
+      effectiveFiles =
+        assert lib.assertMsg (!manifestCollision)
+          "files: manifest path `${cfg.manifest.path}` collides with an explicitly configured file in `files.file`";
+        cfg.file
+        // lib.optionalAttrs hasManifest {
+          ${cfg.manifest.path} = {
+            source = manifestSource;
+          };
+        };
     in
     {
       options = {
@@ -18,11 +33,11 @@
           };
 
           manifest = {
-            enable = lib.mkEnableOption "manifest tracking to prune stale previously-generated files";
             path = lib.mkOption {
-              type = lib.types.singleLineStr;
-              default = ".files-manifest";
-              description = "Path (relative to Git top-level) where managed file paths are recorded.";
+              type = lib.types.nullOr lib.types.singleLineStr;
+              default = null;
+              example = ".files-manifest.json";
+              description = "Path (relative to Git top-level) to a JSON manifest recording managed file paths for stale-file pruning. When `null`, manifest tracking is disabled.";
             };
           };
 
@@ -110,7 +125,7 @@
             filesJson = lib.mkOption {
               internal = true;
               type = lib.types.package;
-              default = lib.pipe cfg.file [
+              default = lib.pipe effectiveFiles [
                 (lib.mapAttrsToList (
                   path:
                   { source, ... }:
@@ -145,141 +160,131 @@
         };
       };
 
-      config =
-        let
-          manifestPaths = lib.sort (a: b: a < b) (
-            builtins.filter (p: p != cfg.manifest.path) (builtins.attrNames cfg.file)
-          );
-          manifestContent = lib.concatStringsSep "\n" manifestPaths + "\n";
-        in
-        {
-          files.file = lib.mkIf cfg.manifest.enable {
-            ${cfg.manifest.path}.text = manifestContent;
+      config = {
+        files.writer.drv = pkgs.writeShellApplication {
+          name = cfg.writer.exeFilename;
+          runtimeInputs = [ pkgs.gitMinimal ];
+          runtimeEnv = {
+            files = cfg.writer.filesJson;
+            manifestPath = lib.defaultTo "" cfg.manifest.path;
           };
 
-          files.writer.drv = pkgs.writeShellApplication {
-            name = cfg.writer.exeFilename;
-            runtimeInputs = [ pkgs.gitMinimal ];
-            runtimeEnv = {
-              files = cfg.writer.filesJson;
-              manifestEnable = lib.boolToString cfg.manifest.enable;
-              manifestPath = cfg.manifest.path;
-            };
+          text =
+            pkgs.writers.writeNu cfg.writer.exeFilename
+              # nu
+              ''
+                cd (git rev-parse --show-toplevel)
 
-            text =
-              pkgs.writers.writeNu cfg.writer.exeFilename
-                # nu
-                ''
-                  cd (git rev-parse --show-toplevel)
+                let entries = open $env.files
+                let current_paths = $entries | get path
 
-                  let entries = open $env.files
-                  let current_paths = $entries | get path
-
-                  if ($env.manifestEnable == "true") and ($env.manifestPath | path exists) {
-                    let old_paths = open --raw $env.manifestPath | lines | where { is-not-empty }
-                    for stale in ($old_paths | where {|p| $p not-in $current_paths }) {
-                      if ($stale | path exists) {
-                        rm -f $stale
-                      }
+                if ($env.manifestPath != "") and ($env.manifestPath | path exists) {
+                  let old_paths = open $env.manifestPath | get files
+                  for stale in ($old_paths | where {|p| $p not-in $current_paths }) {
+                    if ($stale | path exists) {
+                      rm --force $stale
                     }
                   }
+                }
 
-                  for file in $entries {
-                    let changed = not (
-                      ($file.path | path exists) and ((open --raw $file.source) == (open --raw $file.path))
-                    )
+                for file in $entries {
+                  let changed = not (
+                    ($file.path | path exists) and ((open --raw $file.source) == (open --raw $file.path))
+                  )
 
-                    if $changed {
-                      mkdir ($file.path | path dirname)
-                      open --raw $file.source | save -f $file.path
-                    }
+                  if $changed {
+                    mkdir ($file.path | path dirname)
+                    open --raw $file.source | save -f $file.path
                   }
-                '';
+                }
+              '';
 
-            derivationArgs = {
-              allowSubstitutes = false;
-              preferLocalBuild = true;
-            };
+          derivationArgs = {
+            allowSubstitutes = false;
+            preferLocalBuild = true;
           };
+        };
 
-          checks = lib.mkIf cfg.checks.enable (
-            (lib.flip lib.mapAttrs' cfg.file (
-              path:
-              { source, ... }:
-              {
-                name = "files:${path}";
-                value =
-                  pkgs.runCommandLocal "flake-file-check"
-                    {
-                      nativeBuildInputs = [ pkgs.difftastic ];
-                      env = {
-                        filePath = "${cfg.gitToplevel + "/${path}"}";
-                        inherit source;
-                      };
-                    }
-                    (
-                      pkgs.writers.writeNu "flake-file-check"
-                        # nu
-                        ''
-                          if not ($env.filePath | path exists) {
-                            panic $"files: ($env.filePath) not found — consider running the files writer"
-                          }
-
-                          let type = $env.filePath | path type
-
-                          if ($type != 'file') {
-                            panic $"files: ($env.filePath) not a regular file, but a ($type)"
-                          }
-
-                          try {
-                            difft --exit-code --display inline $env.filePath $env.source
-                          } catch {
-                            print --stderr $"files: ($env.filePath) differs from its configured contents — consider running the files writer"
-                            exit 1
-                          }
-                          touch $env.out
-                        ''
-                    );
-              }
-            ))
-            // lib.optionalAttrs cfg.manifest.enable {
-              "files:stale" =
-                pkgs.runCommandLocal "flake-files-stale-check"
+        checks = lib.mkIf cfg.checks.enable (
+          (lib.flip lib.mapAttrs' effectiveFiles (
+            path:
+            { source, ... }:
+            {
+              name = "files:${path}";
+              value =
+                pkgs.runCommandLocal "flake-file-check"
                   {
+                    nativeBuildInputs = [ pkgs.difftastic ];
                     env = {
-                      gitToplevel = "${cfg.gitToplevel}";
-                      manifestPath = cfg.manifest.path;
-                      files = cfg.writer.filesJson;
+                      filePath = "${cfg.gitToplevel + "/${path}"}";
+                      inherit source;
                     };
                   }
                   (
-                    pkgs.writers.writeNu "flake-files-stale-check"
+                    pkgs.writers.writeNu "flake-file-check"
                       # nu
                       ''
-                        let manifest = $env.gitToplevel | path join $env.manifestPath
-                        if ($manifest | path exists) {
-                          let current = open $env.files | get path
-                          let old = open --raw $manifest | lines | where { is-not-empty }
-                          let stale = $old | where {|p| ($p not-in $current) and (($env.gitToplevel | path join $p) | path exists) }
-                          if ($stale | is-not-empty) {
-                            print --stderr $"files: stale managed file\(s\) exist: ($stale | str join ', ') — consider running the files writer"
-                            exit 1
-                          }
+                        if not ($env.filePath | path exists) {
+                          panic $"files: ($env.filePath) not found — consider running the files writer"
+                        }
+
+                        let type = $env.filePath | path type
+
+                        if ($type != 'file') {
+                          panic $"files: ($env.filePath) not a regular file, but a ($type)"
+                        }
+
+                        try {
+                          difft --exit-code --display inline $env.filePath $env.source
+                        } catch {
+                          print --stderr $"files: ($env.filePath) differs from its configured contents — consider running the files writer"
+                          exit 1
                         }
                         touch $env.out
                       ''
                   );
             }
-          );
+          ))
+          // lib.optionalAttrs hasManifest {
+            "files:stale" =
+              pkgs.runCommandLocal "flake-files-stale-check"
+                {
+                  env = {
+                    gitToplevel = "${cfg.gitToplevel}";
+                    manifestPath = cfg.manifest.path;
+                    files = cfg.writer.filesJson;
+                  };
+                }
+                (
+                  pkgs.writers.writeNu "flake-files-stale-check"
+                    # nu
+                    ''
+                      let manifest = $env.gitToplevel | path join $env.manifestPath
+                      if not ($manifest | path exists) {
+                        print --stderr $"files: manifest ($manifest) not found — consider running the files writer"
+                        exit 1
+                      }
+                      let current = open $env.files | get path
+                      let old = open $manifest | get files
+                      let stale = $old | where {|p| ($p not-in $current) and (($env.gitToplevel | path join $p) | path exists) }
+                      if ($stale | is-not-empty) {
+                        print --stderr $"files: stale managed file\(s\) exist: ($stale | str join ', ') — consider running the files writer"
+                        exit 1
+                      }
+                      touch $env.out
+                    ''
+                );
+          }
+        );
 
-          apps = lib.mkIf cfg.writer.app {
-            ${cfg.writer.exeFilename} = {
-              type = "app";
-              program = lib.getExe cfg.writer.drv;
-              meta.description = "Write all configured files to their paths";
-            };
+        apps = lib.mkIf cfg.writer.app {
+          ${cfg.writer.exeFilename} = {
+            type = "app";
+            program = lib.getExe cfg.writer.drv;
+            meta.description = "Write all configured files to their paths";
           };
         };
+      };
     }
   );
 }

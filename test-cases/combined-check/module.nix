@@ -1,6 +1,6 @@
 {
   perSystem =
-    psArgs@{ pkgs, ... }:
+    psArgs@{ pkgs, system, ... }:
     {
       files = {
         checks.granularity = "combined";
@@ -18,10 +18,15 @@
             ''
               use std/assert
 
-              assert error { ^nix flake check }
+              let attr = ".#checks.${system}.files"
+              let res = do { ^nix build --no-link $attr } | complete
+              assert ($res.exit_code != 0)
+              assert ($res.stderr | str contains "a.txt")
+              assert ($res.stderr | str contains "b.txt")
+
               nix run .#writer
               git add --intent-to-add .
-              nix flake check
+              nix build --no-link $attr
             '';
       };
     };

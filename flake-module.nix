@@ -14,29 +14,31 @@
         pkgs.writers.writeNu "flake-files-check"
           # nu
           ''
-            let failed = open $env.files | where {|file|
+            let failures = open $env.files | each {|file|
               let filePath = $env.gitToplevel | path join $file.path
               if not ($filePath | path exists) {
-                print --stderr $"files: ($filePath) not found — consider running the files writer"
-                return true
+                return $"files: ($filePath) not found — consider running the files writer"
               }
 
               let type = $filePath | path type
               if ($type != 'file') {
-                print --stderr $"files: ($filePath) not a regular file, but a ($type)"
-                return true
+                return $"files: ($filePath) not a regular file, but a ($type)"
               }
 
-              try {
-                difft --exit-code --display inline $filePath $file.source
-                false
-              } catch {
-                print --stderr $"files: ($filePath) differs from its configured contents — consider running the files writer"
-                true
+              let diff = do { difft --exit-code --display inline $filePath $file.source } | complete
+              if $diff.exit_code != 0 {
+                let msg = $"files: ($filePath) differs from its configured contents — consider running the files writer"
+                if ($diff.stdout | is-not-empty) {
+                  return $"($diff.stdout)\n($msg)"
+                }
+                return $msg
               }
-            }
 
-            if ($failed | is-not-empty) {
+              null
+            } | compact
+
+            if ($failures | is-not-empty) {
+              print --stderr ($failures | str join "\n")
               exit 1
             }
             touch $env.out
@@ -66,8 +68,8 @@
               ];
               default = "per-file";
               description = ''
-                Whether to expose one flake check per file (`"per-file"`)
-                or a single combined `checks.files` derivation (`"combined"`).
+                Whether to provide one flake check per file
+                or a single combined `checks.files` derivation.
               '';
             };
           };

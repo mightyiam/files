@@ -70,7 +70,16 @@
                         Is set automatically when `text` is provided.
                       '';
                     };
-                    executable = lib.mkEnableOption "executable permission bit on the written file";
+                    mode = lib.mkOption {
+                      type = lib.types.nullOr (lib.types.strMatching "0?[0-7]{3,4}");
+                      default = null;
+                      example = "0755";
+                      description = ''
+                        Optional octal permission mode to apply when writing the file (e.g. `"0755"`, `"0600"`).
+                        When `null`, permissions are left unchanged.
+                        During flake checks, only the owner executable bit is verified because Git only tracks `100644` vs `100755`.
+                      '';
+                    };
                   };
                   config.source = lib.mkIf (submoduleArgs.config.text != null) (
                     pkgs.writeText name submoduleArgs.config.text
@@ -105,9 +114,9 @@
               default = lib.pipe cfg.file [
                 (lib.mapAttrsToList (
                   path:
-                  { source, executable, ... }:
+                  { source, mode, ... }:
                   {
-                    inherit path source executable;
+                    inherit path source mode;
                   }
                 ))
                 (pkgs.writers.writeJSON "files.json")
@@ -162,11 +171,13 @@
                     open --raw $file.source | save -f $file.path
                   }
 
-                  let is_exec = (do { test -x $file.path } | complete).exit_code == 0
-                  if $file.executable and not $is_exec {
-                    chmod +x $file.path
-                  } else if (not $file.executable) and $is_exec {
-                    chmod -x $file.path
+                  if $file.mode != null {
+                    let current_mode = (stat -c '%a' $file.path | str trim)
+                    let stripped = ($file.mode | str replace --regex '^0+' "")
+                    let desired_mode = if $stripped == "" { "0" } else { $stripped }
+                    if $current_mode != $desired_mode {
+                      chmod $file.mode $file.path
+                    }
                   }
                 }
               '';
@@ -180,7 +191,7 @@
         checks = lib.mkIf cfg.checks.enable (
           lib.flip lib.mapAttrs' cfg.file (
             path:
-            { source, executable, ... }:
+            { source, mode, ... }:
             {
               name = "files:${path}";
               value =
@@ -193,7 +204,7 @@
                     env = {
                       filePath = "${cfg.gitToplevel + "/${path}"}";
                       inherit source;
-                      executable = lib.boolToString executable;
+                      mode = if mode == null then "" else mode;
                     };
                   }
                   (
@@ -217,11 +228,15 @@
                           exit 1
                         }
 
-                        let expect_exec = $env.executable == "true"
-                        let is_exec = (do { test -x $env.filePath } | complete).exit_code == 0
-                        if $expect_exec != $is_exec {
-                          print --stderr $"files: ($env.filePath) executable bit mismatch \(expected ($expect_exec), got ($is_exec)\) — consider running the files writer"
-                          exit 1
+                        if $env.mode != "" {
+                          let padded = ($env.mode | fill --alignment right --character '0' --width 4)
+                          let owner_digit = ($padded | str substring 1..1 | into int)
+                          let expect_exec = ($owner_digit mod 2) == 1
+                          let is_exec = (do { test -x $env.filePath } | complete).exit_code == 0
+                          if $expect_exec != $is_exec {
+                            print --stderr $"files: ($env.filePath) executable bit mismatch for mode ($env.mode) \(expected ($expect_exec), got ($is_exec)\) — consider running the files writer"
+                            exit 1
+                          }
                         }
                         touch $env.out
                       ''

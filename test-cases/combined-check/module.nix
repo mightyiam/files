@@ -27,6 +27,13 @@
               nix run .#writer
               git add --intent-to-add .
               nix build --no-link $attr
+
+              # Mixed pass (a.txt returns null) and fail (b.txt differs)
+              "wrong\n" | save -f b.txt
+              let mixed = do { ^nix build --no-link $attr } | complete
+              assert ($mixed.exit_code != 0)
+              assert (not ($mixed.stderr | str contains "a.txt"))
+              assert ($mixed.stderr | str contains "b.txt")
             '';
       };
     };

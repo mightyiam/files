@@ -178,7 +178,7 @@
                     nativeBuildInputs = [ pkgs.difftastic ];
                     env = {
                       filePath = "${cfg.gitToplevel + "/${path}"}";
-                      inherit source;
+                      source = lib.toString source;
                     };
                   }
                   (

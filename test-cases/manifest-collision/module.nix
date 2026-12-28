@@ -3,8 +3,8 @@
     psArgs@{ pkgs, ... }:
     {
       files = {
-        manifest.path = "kept.txt";
-        file."kept.txt".text = "keep\n";
+        manifest.path = "a.txt";
+        file."a.txt".text = "a\n";
       };
       packages = {
         writer = psArgs.config.files.writer.drv;
@@ -15,7 +15,7 @@
             ''
               use std/assert
 
-              let res = do { ^nix eval --raw .#writer.drvPath } | complete
+              let res = do { ^nix eval .#writer.drvPath } | complete
               assert ($res.exit_code != 0)
               assert ($res.stderr | str contains "collides with an explicitly configured file")
             '';

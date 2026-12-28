@@ -13,13 +13,13 @@
       manifestCollision = hasManifest && lib.hasAttr cfg.manifest.path cfg.file;
       manifestSource = pkgs.writers.writeJSON "files-manifest.json" {
         version = 1;
-        files = lib.sort lib.lessThan (lib.attrNames cfg.file);
+        files = lib.naturalSort (lib.attrNames cfg.file);
       };
       effectiveFiles =
         assert lib.assertMsg (!manifestCollision)
           "files: manifest path `${cfg.manifest.path}` collides with an explicitly configured file in `files.file`";
         cfg.file
-        // lib.optionalAttrs hasManifest {
+        // {
           ${cfg.manifest.path} = {
             source = manifestSource;
           };
@@ -37,7 +37,11 @@
               type = lib.types.nullOr lib.types.singleLineStr;
               default = null;
               example = ".files-manifest.json";
-              description = "Path (relative to Git top-level) to a JSON manifest recording managed file paths for stale-file pruning. When `null`, manifest tracking is disabled.";
+              description = ''
+                For pruning of obsolete generated files. In order to tell which files were generated, a list is kept in an additional generated file "the manifest".
+                A path listed in the manifest that is not declared in `files.file` and exists in the filesystem will be removed by the writer.
+                To enable, provide a path (relative to Git top-level) at which the manifest (JSON) will be written.
+              '';
             };
           };
 
@@ -179,10 +183,9 @@
                 let current_paths = $entries | get path
 
                 if ($env.manifestPath != "") and ($env.manifestPath | path exists) {
-                  let old_paths = open $env.manifestPath | get files
-                  for stale in ($old_paths | where {|p| $p not-in $current_paths }) {
+                  for stale in (open $env.manifestPath | get files | where {|p| $p not-in $current_paths }) {
                     if ($stale | path exists) {
-                      rm --force $stale
+                      rm $stale
                     }
                   }
                 }
@@ -265,10 +268,9 @@
                         exit 1
                       }
                       let current = open $env.files | get path
-                      let old = open $manifest | get files
-                      let stale = $old | where {|p| ($p not-in $current) and (($env.gitToplevel | path join $p) | path exists) }
+                      let stale = open $manifest | get files | where {|p| ($p not-in $current) and (($env.gitToplevel | path join $p) | path exists) }
                       if ($stale | is-not-empty) {
-                        print --stderr $"files: stale managed file\(s\) exist: ($stale | str join ', ') — consider running the files writer"
+                        print --stderr $"files: consider running the files writer to remove stale generated files:\n($stale | str join "\n")"
                         exit 1
                       }
                       touch $env.out

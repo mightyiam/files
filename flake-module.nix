@@ -28,8 +28,9 @@
               let diff = do { difft --exit-code --display inline $filePath $file.source } | complete
               if $diff.exit_code != 0 {
                 let msg = $"files: ($filePath) differs from its configured contents — consider running the files writer"
-                if ($diff.stdout | is-not-empty) {
-                  return $"($diff.stdout)\n($msg)"
+                let out = $diff.stdout | str trim --right
+                if ($out | is-not-empty) {
+                  return $"($out)\n($msg)"
                 }
                 return $msg
               }
@@ -38,7 +39,7 @@
             } | compact
 
             if ($failures | is-not-empty) {
-              print --stderr ($failures | str join "\n")
+              print --stderr ($failures | str join "\n\n")
               exit 1
             }
             touch $env.out

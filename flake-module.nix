@@ -35,6 +35,14 @@
                 return $msg
               }
 
+              if $file.mode != null {
+                let expect_exec = (($file.mode | into int --radix 8) bit-and 0o100) != 0
+                let is_exec = ((ls -l $filePath | get 0.mode | split chars | get 2) in ["x" "s"])
+                if $expect_exec != $is_exec {
+                  return $"files: ($filePath) executable bit mismatch for mode ($file.mode) \(expected ($expect_exec), got ($is_exec)\) — consider running the files writer"
+                }
+              }
+
               null
             } | compact
 
@@ -128,6 +136,16 @@
                         Is set automatically when `text` is provided.
                       '';
                     };
+                    mode = lib.mkOption {
+                      type = lib.types.nullOr (lib.types.strMatching "0?[0-7]{3,4}");
+                      default = null;
+                      example = "0755";
+                      description = ''
+                        Optional octal permission mode to apply when writing the file (e.g. `"0755"`, `"0600"`).
+                        When `null`, no explicit mode is applied (new files use the default creation mode, existing files keep their current mode).
+                        During flake checks, only the owner executable bit is verified because Git only tracks `100644` vs `100755`.
+                      '';
+                    };
                   };
                   config.source = lib.mkIf (submoduleArgs.config.text != null) (
                     pkgs.writeText name submoduleArgs.config.text
@@ -162,9 +180,9 @@
               default = lib.pipe cfg.file [
                 (lib.mapAttrsToList (
                   path:
-                  { source, ... }:
+                  { source, mode, ... }:
                   {
-                    inherit path source;
+                    inherit path source mode;
                   }
                 ))
                 (pkgs.writers.writeJSON "files.json")
@@ -197,7 +215,10 @@
       config = {
         files.writer.drv = pkgs.writeShellApplication {
           name = cfg.writer.exeFilename;
-          runtimeInputs = [ pkgs.gitMinimal ];
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.gitMinimal
+          ];
           runtimeEnv.files = cfg.writer.filesJson;
 
           text =
@@ -214,6 +235,10 @@
                   if $changed {
                     mkdir ($file.path | path dirname)
                     open --raw $file.source | save -f $file.path
+                  }
+
+                  if $file.mode != null {
+                    chmod $file.mode $file.path
                   }
                 }
               '';
@@ -232,11 +257,11 @@
           else
             lib.flip lib.mapAttrs' cfg.file (
               path:
-              { source, ... }:
+              { source, mode, ... }:
               {
                 name = "files:${path}";
                 value = mkCheck "flake-file-check" (
-                  pkgs.writers.writeJSON "file.json" [ { inherit path source; } ]
+                  pkgs.writers.writeJSON "file.json" [ { inherit path source mode; } ]
                 );
               }
             )

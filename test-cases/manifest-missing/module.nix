@@ -1,6 +1,6 @@
 {
   perSystem =
-    { pkgs, ... }:
+    { pkgs, system, ... }:
     {
       files = {
         manifest.path = ".files-manifest.json";
@@ -14,7 +14,15 @@
 
             "a\n" | save a.txt
             git add --intent-to-add .
-            assert error { ^nix flake check }
+
+            let stale = do { ^nix build --no-link '.#checks.${system}."files:stale"' } | complete
+            assert ($stale.exit_code != 0)
+            assert ($stale.stderr | str contains "files: manifest")
+            assert ($stale.stderr | str contains ".files-manifest.json not found")
+
+            let file = do { ^nix build --no-link '.#checks.${system}."files:.files-manifest.json"' } | complete
+            assert ($file.exit_code != 0)
+            assert ($file.stderr | str contains "not found")
           '';
     };
 }

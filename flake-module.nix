@@ -22,6 +22,7 @@
         // {
           ${cfg.manifest.path} = {
             source = manifestSource;
+            mode = null;
           };
         };
     in
@@ -98,6 +99,16 @@
                         Is set automatically when `text` is provided.
                       '';
                     };
+                    mode = lib.mkOption {
+                      type = lib.types.nullOr (lib.types.strMatching "0?[0-7]{3,4}");
+                      default = null;
+                      example = "0755";
+                      description = ''
+                        Optional octal permission mode to apply when writing the file (e.g. `"0755"`, `"0600"`).
+                        When `null`, no explicit mode is applied (new files use the default creation mode, existing files keep their current mode).
+                        During flake checks, only the owner executable bit is verified because Git only tracks `100644` vs `100755`.
+                      '';
+                    };
                   };
                   config.source = lib.mkIf (submoduleArgs.config.text != null) (
                     pkgs.writeText name submoduleArgs.config.text
@@ -132,9 +143,9 @@
               default = lib.pipe effectiveFiles [
                 (lib.mapAttrsToList (
                   path:
-                  { source, ... }:
+                  { source, mode, ... }:
                   {
-                    inherit path source;
+                    inherit path source mode;
                   }
                 ))
                 (pkgs.writers.writeJSON "files.json")
@@ -167,7 +178,10 @@
       config = {
         files.writer.drv = pkgs.writeShellApplication {
           name = cfg.writer.exeFilename;
-          runtimeInputs = [ pkgs.gitMinimal ];
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.gitMinimal
+          ];
           runtimeEnv = {
             files = cfg.writer.filesJson;
             manifestPath = lib.defaultTo "" cfg.manifest.path;
@@ -199,6 +213,10 @@
                     mkdir ($file.path | path dirname)
                     open --raw $file.source | save -f $file.path
                   }
+
+                  if $file.mode != null {
+                    chmod $file.mode $file.path
+                  }
                 }
               '';
 
@@ -211,7 +229,7 @@
         checks = lib.mkIf cfg.checks.enable (
           (lib.flip lib.mapAttrs' effectiveFiles (
             path:
-            { source, ... }:
+            { source, mode, ... }:
             {
               name = "files:${path}";
               value =
@@ -220,7 +238,8 @@
                     nativeBuildInputs = [ pkgs.difftastic ];
                     env = {
                       filePath = "${cfg.gitToplevel + "/${path}"}";
-                      inherit source;
+                      source = lib.toString source;
+                      mode = lib.defaultTo "" mode;
                     };
                   }
                   (
@@ -242,6 +261,15 @@
                         } catch {
                           print --stderr $"files: ($env.filePath) differs from its configured contents — consider running the files writer"
                           exit 1
+                        }
+
+                        if $env.mode != "" {
+                          let expect_exec = (($env.mode | into int --radix 8) bit-and 0o100) != 0
+                          let is_exec = ((ls -l $env.filePath | get 0.mode | split chars | get 2) in ["x" "s"])
+                          if $expect_exec != $is_exec {
+                            print --stderr $"files: ($env.filePath) executable bit mismatch for mode ($env.mode) \(expected ($expect_exec), got ($is_exec)\) — consider running the files writer"
+                            exit 1
+                          }
                         }
                         touch $env.out
                       ''

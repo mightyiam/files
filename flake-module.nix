@@ -159,18 +159,6 @@
             pkgs.writers.writeNu cfg.writer.exeFilename
               # nu
               ''
-                def mode-to-int [sym: string] {
-                  let c = $sym | split chars
-                  let pairs = [
-                    [0 0o400 "r"] [1 0o200 "w"] [2 0o100 "x"] [2 0o100 "s"] [2 0o4000 "s"] [2 0o4000 "S"]
-                    [3 0o040 "r"] [4 0o020 "w"] [5 0o010 "x"] [5 0o010 "s"] [5 0o2000 "s"] [5 0o2000 "S"]
-                    [6 0o004 "r"] [7 0o002 "w"] [8 0o001 "x"] [8 0o001 "t"] [8 0o1000 "t"] [8 0o1000 "T"]
-                  ]
-                  $pairs | reduce --fold 0 {|p, acc|
-                    if ($c | get $p.0) == $p.2 { $acc bit-or $p.1 } else { $acc }
-                  }
-                }
-
                 cd (git rev-parse --show-toplevel)
 
                 for file in (open $env.files) {
@@ -184,11 +172,7 @@
                   }
 
                   if $file.mode != null {
-                    let current_mode = mode-to-int (ls -l $file.path | get 0.mode)
-                    let desired_mode = $file.mode | into int --radix 8
-                    if $current_mode != $desired_mode {
-                      chmod $file.mode $file.path
-                    }
+                    chmod $file.mode $file.path
                   }
                 }
               '';
@@ -211,8 +195,8 @@
                     nativeBuildInputs = [ pkgs.difftastic ];
                     env = {
                       filePath = "${cfg.gitToplevel + "/${path}"}";
-                      mode = if mode == null then "" else mode;
                       source = lib.toString source;
+                      mode = lib.defaultTo "" mode;
                     };
                   }
                   (

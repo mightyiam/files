@@ -9,12 +9,69 @@
     psArgs@{ pkgs, ... }:
     let
       cfg = psArgs.config.files;
+
+      checkScript =
+        pkgs.writers.writeNu "flake-files-check"
+          # nu
+          ''
+            let failures = open $env.files | each {|file|
+              let filePath = $env.gitToplevel | path join $file.path
+              if not ($filePath | path exists) {
+                return $"files: ($filePath) not found — consider running the files writer"
+              }
+
+              let type = $filePath | path type
+              if ($type != 'file') {
+                return $"files: ($filePath) not a regular file, but a ($type)"
+              }
+
+              let diff = do { difft --exit-code --display inline $filePath $file.source } | complete
+              if $diff.exit_code != 0 {
+                let msg = $"files: ($filePath) differs from its configured contents — consider running the files writer"
+                let out = $diff.stdout | str trim --right
+                if ($out | is-not-empty) {
+                  return $"($out)\n($msg)"
+                }
+                return $msg
+              }
+
+              if $file.mode != null {
+                let expect_exec = (($file.mode | into int --radix 8) bit-and 0o100) != 0
+                let is_exec = ((ls -l $filePath | get 0.mode | split chars | get 2) in ["x" "s"])
+                if $expect_exec != $is_exec {
+                  return $"files: ($filePath) executable bit mismatch for mode ($file.mode) \(expected ($expect_exec), got ($is_exec)\) — consider running the files writer"
+                }
+              }
+
+              null
+            } | compact
+
+            if ($failures | is-not-empty) {
+              print --stderr ($failures | str join "\n\n")
+              exit 1
+            }
+            touch $env.out
+          '';
+
+      mkCheck =
+        name: files:
+        pkgs.runCommandLocal name {
+          nativeBuildInputs = [ pkgs.difftastic ];
+          env = {
+            gitToplevel = "${cfg.gitToplevel}";
+            inherit files;
+          };
+        } checkScript;
+
       hasManifest = cfg.manifest.path != null;
+
       manifestCollision = hasManifest && lib.hasAttr cfg.manifest.path cfg.file;
+
       manifestSource = pkgs.writers.writeJSON "files-manifest.json" {
         version = 1;
         files = lib.naturalSort (lib.attrNames cfg.file);
       };
+
       effectiveFiles =
         assert lib.assertMsg (!manifestCollision)
           "files: manifest path `${cfg.manifest.path}` collides with an explicitly configured file in `files.file`";
@@ -29,8 +86,21 @@
     {
       options = {
         files = {
-          checks.enable = lib.mkEnableOption "flake checks for configured files" // {
-            default = true;
+          checks = {
+            enable = lib.mkEnableOption "flake checks for configured files" // {
+              default = true;
+            };
+            granularity = lib.mkOption {
+              type = lib.types.enum [
+                "per-file"
+                "combined"
+              ];
+              default = "per-file";
+              description = ''
+                Whether to provide one flake check per file
+                or a single combined `checks.files` derivation.
+              '';
+            };
           };
 
           manifest = {
@@ -227,55 +297,23 @@
         };
 
         checks = lib.mkIf cfg.checks.enable (
-          (lib.flip lib.mapAttrs' effectiveFiles (
-            path:
-            { source, mode, ... }:
-            {
-              name = "files:${path}";
-              value =
-                pkgs.runCommandLocal "flake-file-check"
-                  {
-                    nativeBuildInputs = [ pkgs.difftastic ];
-                    env = {
-                      filePath = "${cfg.gitToplevel + "/${path}"}";
-                      source = lib.toString source;
-                      mode = lib.defaultTo "" mode;
-                    };
-                  }
-                  (
-                    pkgs.writers.writeNu "flake-file-check"
-                      # nu
-                      ''
-                        if not ($env.filePath | path exists) {
-                          panic $"files: ($env.filePath) not found — consider running the files writer"
-                        }
-
-                        let type = $env.filePath | path type
-
-                        if ($type != 'file') {
-                          panic $"files: ($env.filePath) not a regular file, but a ($type)"
-                        }
-
-                        try {
-                          difft --exit-code --display inline $env.filePath $env.source
-                        } catch {
-                          print --stderr $"files: ($env.filePath) differs from its configured contents — consider running the files writer"
-                          exit 1
-                        }
-
-                        if $env.mode != "" {
-                          let expect_exec = (($env.mode | into int --radix 8) bit-and 0o100) != 0
-                          let is_exec = ((ls -l $env.filePath | get 0.mode | split chars | get 2) in ["x" "s"])
-                          if $expect_exec != $is_exec {
-                            print --stderr $"files: ($env.filePath) executable bit mismatch for mode ($env.mode) \(expected ($expect_exec), got ($is_exec)\) — consider running the files writer"
-                            exit 1
-                          }
-                        }
-                        touch $env.out
-                      ''
+          (
+            if cfg.checks.granularity == "combined" then
+              {
+                files = mkCheck "flake-files-check" cfg.writer.filesJson;
+              }
+            else
+              lib.flip lib.mapAttrs' effectiveFiles (
+                path:
+                { source, mode, ... }:
+                {
+                  name = "files:${path}";
+                  value = mkCheck "flake-file-check" (
+                    pkgs.writers.writeJSON "file.json" [ { inherit path source mode; } ]
                   );
-            }
-          ))
+                }
+              )
+          )
           // lib.optionalAttrs hasManifest {
             "files:stale" =
               pkgs.runCommandLocal "flake-files-stale-check"
